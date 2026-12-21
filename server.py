@@ -12,7 +12,7 @@ Ortam Degiskenleri (Opsiyonel):
   STALE_SEC   : Cihaz kac saniye veri gondermezse CEVRIMDISI gorunsun (varsayilan: 18)
 
 Endpoint'ler:
-  GET  /              : Canli Izleme Paneli (mobil uyumlu koyu tema)
+  GET  /              : Canli Izleme Paneli (mobil uyumlu sade acik tema)
   GET  /health        : Bulut platformu saglik kontrolu (HTTP 200)
   GET  /api/latest    : Panelin kullandigi son durum, gecmis ve grafik verisi
   GET  /api/export    : Olay gecmisini JSON olarak indir
@@ -42,7 +42,7 @@ DEFAULT_LATEST = {
     "device_id": "Bekleniyor...",
     "vehicle_plate": "-",
     "status_code": "UNKNOWN",
-    "status_label": "ESP32-S3 Baglantisi Bekleniyor",
+    "status_label": "ESP32-S3 Bağlantısı Bekleniyor",
     "is_cheat": False,
     "is_fastened": False,
     "distance_cm": 0.0,
@@ -58,7 +58,7 @@ DEFAULT_LATEST = {
 }
 
 latest_telemetry = dict(DEFAULT_LATEST)
-recent_points = []  # Grafik icin son 60 olcum [{t, d, s}]
+recent_points = []
 
 
 def init_db():
@@ -201,73 +201,84 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Akilli Emniyet Kemeri - Uzak Izleme Paneli</title>
+  <title>Akıllı Emniyet Kemeri — İzleme Paneli</title>
   <style>
     :root {
-      --bg: #070d19;
-      --panel: #111c30;
-      --panel-2: #0d1626;
-      --border: #24334d;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --green: #16a34a;
-      --red: #dc2626;
-      --amber: #d97706;
-      --blue: #2563eb;
+      --bg: #f6f7f9;
+      --panel: #ffffff;
+      --panel-2: #f9fafb;
+      --border: #e5e7eb;
+      --text: #111827;
+      --muted: #6b7280;
+      --green: #15803d;
+      --green-soft: #ecfdf5;
+      --green-bar: #34d399;
+      --red: #b91c1c;
+      --red-soft: #fef2f2;
+      --red-bar: #f87171;
+      --amber: #b45309;
+      --amber-soft: #fffbeb;
+      --amber-bar: #fbbf24;
+      --accent: #3b82f6;
+      --shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, system-ui, sans-serif;
       background: var(--bg);
       color: var(--text);
-      padding: 18px;
-      line-height: 1.45;
+      padding: 24px 18px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
     }
-    .wrap { max-width: 980px; margin: 0 auto; }
+    .wrap { max-width: 920px; margin: 0 auto; }
     header {
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
       gap: 12px;
-      margin-bottom: 18px;
-      padding-bottom: 14px;
+      margin-bottom: 20px;
+      padding-bottom: 16px;
       border-bottom: 1px solid var(--border);
     }
-    h1 { margin: 0; font-size: 1.28rem; }
+    h1 { margin: 0; font-size: 1.2rem; font-weight: 700; letter-spacing: -0.01em; }
     .sub { color: var(--muted); font-size: 0.84rem; margin-top: 2px; }
     .pill {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      padding: 6px 12px;
+      gap: 7px;
+      padding: 5px 12px;
       border-radius: 999px;
-      font-size: 0.82rem;
-      font-weight: 700;
+      font-size: 0.78rem;
+      font-weight: 600;
       border: 1px solid var(--border);
       background: var(--panel);
+      color: var(--muted);
     }
-    .dot { width: 9px; height: 9px; border-radius: 50%; background: #64748b; }
-    .pill.online .dot { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
-    .pill.offline .dot { background: #ef4444; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
+    .pill.online { background: var(--green-soft); border-color: #bbf7d0; color: var(--green); }
+    .pill.online .dot { background: #22c55e; }
+    .pill.offline { background: #f3f4f6; border-color: var(--border); color: var(--muted); }
     .banner {
-      padding: 18px 16px;
-      border-radius: 14px;
+      padding: 16px 18px;
+      border-radius: 12px;
       text-align: center;
-      font-size: 1.25rem;
-      font-weight: 800;
-      letter-spacing: 0.02em;
-      margin-bottom: 16px;
-      border: 2px solid var(--border);
+      font-size: 1.08rem;
+      font-weight: 700;
+      margin-bottom: 18px;
+      border: 1px solid var(--border);
       background: var(--panel);
-      transition: background 0.25s, border-color 0.25s;
+      color: #374151;
+      box-shadow: var(--shadow);
+      transition: background 0.25s, border-color 0.25s, color 0.25s;
     }
-    .banner.NORMAL { background: rgba(22,163,74,.18); border-color: var(--green); color: #4ade80; }
-    .banner.CHEAT { background: rgba(220,38,38,.22); border-color: var(--red); color: #fca5a5; animation: blink 1s infinite; }
-    .banner.UNFASTENED { background: rgba(217,119,6,.18); border-color: var(--amber); color: #fcd34d; }
-    .banner.SENSOR_ERROR, .banner.UNKNOWN { background: rgba(37,99,235,.15); border-color: var(--blue); color: #93c5fd; }
-    @keyframes blink { 0%,100%{opacity:1;} 50%{opacity:.78;} }
+    .banner.NORMAL { background: var(--green-soft); border-color: #a7f3d0; color: var(--green); }
+    .banner.CHEAT { background: var(--red-soft); border-color: #fecaca; color: var(--red); animation: softPulse 1.6s ease-in-out infinite; }
+    .banner.UNFASTENED { background: var(--amber-soft); border-color: #fde68a; color: var(--amber); }
+    .banner.SENSOR_ERROR, .banner.UNKNOWN { background: var(--panel); border-color: var(--border); color: #475569; }
+    @keyframes softPulse { 0%,100%{opacity:1;} 50%{opacity:.82;} }
 
     .grid {
       display: grid;
@@ -279,32 +290,33 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 16px;
+      padding: 18px;
+      box-shadow: var(--shadow);
     }
-    .label { color: var(--muted); font-size: 0.82rem; margin-bottom: 6px; }
-    .value { font-size: 2rem; font-weight: 800; }
+    .label { color: var(--muted); font-size: 0.8rem; font-weight: 500; margin-bottom: 6px; }
+    .value { font-size: 1.95rem; font-weight: 700; letter-spacing: -0.02em; color: var(--text); }
     .meta { color: var(--muted); font-size: 0.8rem; margin-top: 6px; }
 
-    .bar-wrap { margin-top: 10px; }
+    .bar-wrap { margin-top: 12px; }
     .bar {
       position: relative;
-      height: 12px;
+      height: 10px;
       border-radius: 999px;
       overflow: hidden;
       display: flex;
-      border: 1px solid var(--border);
+      background: #e5e7eb;
     }
-    .zone-cheat { width: 20%; background: var(--red); }
-    .zone-normal { width: 50%; background: var(--green); }
-    .zone-open { width: 30%; background: var(--amber); }
+    .zone-cheat { width: 20%; background: var(--red-bar); }
+    .zone-normal { width: 50%; background: var(--green-bar); }
+    .zone-open { width: 30%; background: var(--amber-bar); }
     .marker {
       position: absolute;
       top: -3px;
       width: 4px;
-      height: 18px;
+      height: 16px;
       border-radius: 2px;
-      background: #fff;
-      box-shadow: 0 0 6px #000;
+      background: #111827;
+      box-shadow: 0 0 0 2px #ffffff;
       transform: translateX(-50%);
       transition: left 0.25s ease;
     }
@@ -313,13 +325,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       justify-content: space-between;
       font-size: 0.72rem;
       color: var(--muted);
-      margin-top: 4px;
+      margin-top: 6px;
     }
 
     .chart-card { margin-bottom: 16px; }
     svg.chart {
       width: 100%;
-      height: 150px;
+      height: 145px;
       display: block;
       background: var(--panel-2);
       border: 1px solid var(--border);
@@ -332,51 +344,55 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       justify-content: space-between;
       align-items: center;
       gap: 10px;
-      margin-bottom: 10px;
+      margin-bottom: 12px;
     }
     .btns { display: flex; gap: 6px; flex-wrap: wrap; }
     button, a.btn {
       background: var(--panel-2);
-      color: var(--text);
+      color: #374151;
       border: 1px solid var(--border);
-      padding: 6px 11px;
+      padding: 6px 12px;
       border-radius: 8px;
       font-size: 0.8rem;
+      font-weight: 500;
       cursor: pointer;
       text-decoration: none;
+      transition: background 0.15s, border-color 0.15s;
     }
-    button.active { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
+    button:hover, a.btn:hover { background: #f3f4f6; border-color: #d1d5db; }
+    button.active { background: #111827; border-color: #111827; color: #ffffff; font-weight: 600; }
     .table-scroll { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
-    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-    th { color: var(--muted); font-weight: 600; }
-    .tag { display: inline-block; padding: 3px 9px; border-radius: 6px; font-size: 0.74rem; font-weight: 700; color: #fff; }
-    .tag-NORMAL { background: var(--green); }
-    .tag-CHEAT { background: var(--red); }
-    .tag-UNFASTENED { background: var(--amber); }
-    .tag-SENSOR_ERROR, .tag-UNKNOWN { background: var(--blue); }
-    .empty { color: var(--muted); text-align: center; padding: 18px; }
-    footer { color: var(--muted); font-size: 0.76rem; text-align: center; margin-top: 14px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { text-align: left; padding: 10px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.78rem; }
+    tr:last-child td { border-bottom: none; }
+    .tag { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 0.73rem; font-weight: 600; }
+    .tag-NORMAL { background: var(--green-soft); color: var(--green); }
+    .tag-CHEAT { background: var(--red-soft); color: var(--red); }
+    .tag-UNFASTENED { background: var(--amber-soft); color: var(--amber); }
+    .tag-SENSOR_ERROR, .tag-UNKNOWN { background: #f1f5f9; color: #475569; }
+    .empty { color: var(--muted); text-align: center; padding: 20px; }
+    footer { color: var(--muted); font-size: 0.76rem; text-align: center; margin-top: 16px; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <header>
       <div>
-        <h1>ESP32-S3 Akilli Emniyet Kemeri Paneli</h1>
-        <div class="sub">Uzak Sunucu Canli Telemetri &amp; Hile Algilama Izleme</div>
+        <h1>Akıllı Emniyet Kemeri Paneli</h1>
+        <div class="sub">ESP32-S3 Uzak Sunucu Telemetri &amp; Hile Algılama</div>
       </div>
       <div style="display:flex;align-items:center;gap:10px;">
-        <span id="connPill" class="pill offline"><span class="dot"></span><span id="connText">CEVRIMDISI</span></span>
+        <span id="connPill" class="pill offline"><span class="dot"></span><span id="connText">Çevrimdışı</span></span>
         <span id="lastTime" style="color:var(--muted);font-size:0.8rem;">Son: -</span>
       </div>
     </header>
 
-    <div id="banner" class="banner UNKNOWN">ESP32-S3 Baglantisi Bekleniyor...</div>
+    <div id="banner" class="banner UNKNOWN">ESP32-S3 bağlantısı bekleniyor...</div>
 
     <div class="grid">
       <div class="card">
-        <div class="label">Bel - Koltuk Mesafesi</div>
+        <div class="label">Bel – Koltuk Mesafesi</div>
         <div class="value" id="distVal">0.0 cm</div>
         <div class="bar-wrap">
           <div class="bar">
@@ -392,45 +408,45 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <div class="label">Ihlal Sayaclari</div>
-        <div class="value" style="color:#f87171;" id="cheatCnt">0</div>
-        <div class="meta">Hile girisimi | Takilmama: <b id="unfastCnt" style="color:#fcd34d;">0</b></div>
+        <div class="label">İhlal Sayaçları</div>
+        <div class="value" style="color:var(--red);" id="cheatCnt">0</div>
+        <div class="meta">Hile girişimi &bull; Takılmama: <b id="unfastCnt" style="color:var(--amber);">0</b></div>
       </div>
 
       <div class="card">
-        <div class="label">Arac &amp; Cihaz</div>
-        <div style="font-size:1.35rem;font-weight:800;margin-top:4px;" id="plateVal">-</div>
-        <div class="meta">ID: <span id="devId">-</span><br/>Wi-Fi: <span id="rssiVal">-</span> dBm | Calisma: <span id="upVal">0</span> sn</div>
+        <div class="label">Araç &amp; Cihaz</div>
+        <div style="font-size:1.3rem;font-weight:700;margin-top:4px;color:var(--text);" id="plateVal">-</div>
+        <div class="meta">ID: <span id="devId">-</span><br/>Wi-Fi: <span id="rssiVal">-</span> dBm &bull; Çalışma: <span id="upVal">0</span> sn</div>
       </div>
     </div>
 
     <div class="card chart-card">
       <div class="toolbar" style="margin-bottom:8px;">
-        <div class="label" style="margin:0;">Son Olcumler (Mesafe Grafigi - cm)</div>
-        <div style="font-size:0.75rem;color:var(--muted);">Kirmizi cizgi: Hile esigi | Yesil cizgi: Normal ust sinir</div>
+        <div class="label" style="margin:0;">Son Ölçümler (Mesafe Grafiği — cm)</div>
+        <div style="font-size:0.74rem;color:var(--muted);">Kırmızı çizgi: Hile eşiği &bull; Yeşil çizgi: Normal üst sınır</div>
       </div>
-      <svg id="distChart" class="chart" viewBox="0 0 600 150" preserveAspectRatio="none"></svg>
+      <svg id="distChart" class="chart" viewBox="0 0 600 145" preserveAspectRatio="none"></svg>
     </div>
 
     <div class="card">
       <div class="toolbar">
-        <div class="label" style="margin:0;font-size:0.9rem;color:var(--text);font-weight:700;">Olay Gecmisi</div>
+        <div class="label" style="margin:0;font-size:0.9rem;color:var(--text);font-weight:600;">Olay Geçmişi</div>
         <div class="btns">
-          <button class="active" data-filter="events" onclick="setFilter('events', this)">Durum Degisimleri</button>
+          <button class="active" data-filter="events" onclick="setFilter('events', this)">Durum Değişimleri</button>
           <button data-filter="cheat" onclick="setFilter('cheat', this)">Sadece Hile</button>
-          <button data-filter="all" onclick="setFilter('all', this)">Tum Kayitlar</button>
-          <a class="btn" href="/api/export" target="_blank">JSON Indir</a>
+          <button data-filter="all" onclick="setFilter('all', this)">Tüm Kayıtlar</button>
+          <a class="btn" href="/api/export" target="_blank">JSON İndir</a>
         </div>
       </div>
       <div class="table-scroll">
         <table>
           <thead><tr><th>Tarih / Saat</th><th>Plaka</th><th>Durum</th><th>Mesafe</th><th>Tetik</th></tr></thead>
-          <tbody id="histBody"><tr><td colspan="5" class="empty">Henuz veri gelmedi.</td></tr></tbody>
+          <tbody id="histBody"><tr><td colspan="5" class="empty">Henüz veri gelmedi.</td></tr></tbody>
         </table>
       </div>
     </div>
 
-    <footer>Her 1.5 saniyede otomatik yenilenir &bull; ESP32-S3 Uzak Sunucu Izleme Paneli</footer>
+    <footer>1.5 saniyede bir otomatik yenilenir &bull; ESP32-S3 Uzak İzleme Paneli</footer>
   </div>
 
   <script>
@@ -445,27 +461,27 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     function drawChart(points, cheatMax, normMax) {
       const svg = document.getElementById('distChart');
-      const W = 600, H = 150, pad = 10, maxY = Math.max(50, normMax + 15);
+      const W = 600, H = 145, pad = 12, maxY = Math.max(50, normMax + 15);
       const yPos = v => H - pad - (Math.min(maxY, Math.max(0, v)) / maxY) * (H - pad * 2);
 
       let html = '';
-      html += `<line x1="0" y1="${yPos(cheatMax)}" x2="${W}" y2="${yPos(cheatMax)}" stroke="#ef4444" stroke-dasharray="4 4" stroke-width="1"/>`;
-      html += `<line x1="0" y1="${yPos(normMax)}" x2="${W}" y2="${yPos(normMax)}" stroke="#22c55e" stroke-dasharray="4 4" stroke-width="1"/>`;
+      html += `<line x1="0" y1="${yPos(cheatMax)}" x2="${W}" y2="${yPos(cheatMax)}" stroke="#fca5a5" stroke-dasharray="4 4" stroke-width="1.2"/>`;
+      html += `<line x1="0" y1="${yPos(normMax)}" x2="${W}" y2="${yPos(normMax)}" stroke="#86efac" stroke-dasharray="4 4" stroke-width="1.2"/>`;
 
       if (!points || points.length === 0) {
-        html += `<text x="${W/2}" y="${H/2}" fill="#64748b" font-size="13" text-anchor="middle">Veri bekleniyor...</text>`;
+        html += `<text x="${W/2}" y="${H/2}" fill="#9ca3af" font-size="13" text-anchor="middle">Veri bekleniyor...</text>`;
         svg.innerHTML = html;
         return;
       }
 
       const step = points.length > 1 ? W / (points.length - 1) : 0;
       const path = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${(i * step).toFixed(1)},${yPos(p.d).toFixed(1)}`).join(' ');
-      html += `<path d="${path}" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linejoin="round"/>`;
+      html += `<path d="${path}" fill="none" stroke="#3b82f6" stroke-width="2.2" stroke-linejoin="round"/>`;
 
       const last = points[points.length - 1];
-      const lx = points.length > 1 ? W - 2 : W / 2;
-      const color = last.s === 'CHEAT' ? '#ef4444' : (last.s === 'NORMAL' ? '#22c55e' : '#f59e0b');
-      html += `<circle cx="${lx}" cy="${yPos(last.d).toFixed(1)}" r="4.5" fill="${color}" stroke="#fff" stroke-width="1.5"/>`;
+      const lx = points.length > 1 ? W - 4 : W / 2;
+      const color = last.s === 'CHEAT' ? '#dc2626' : (last.s === 'NORMAL' ? '#16a34a' : '#d97706');
+      html += `<circle cx="${lx}" cy="${yPos(last.d).toFixed(1)}" r="4.5" fill="${color}" stroke="#ffffff" stroke-width="2"/>`;
       svg.innerHTML = html;
     }
 
@@ -478,12 +494,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
         const pill = document.getElementById('connPill');
         pill.className = 'pill ' + (data.online ? 'online' : 'offline');
-        document.getElementById('connText').textContent = data.online ? 'CEVRIMICI' : 'CEVRIMDISI';
+        document.getElementById('connText').textContent = data.online ? 'Çevrimiçi' : 'Çevrimdışı';
         document.getElementById('lastTime').textContent = 'Son: ' + (t.updated_at || '-');
 
         const banner = document.getElementById('banner');
         banner.className = 'banner ' + (t.status_code || 'UNKNOWN');
-        banner.textContent = t.status_label || 'BILINMIYOR';
+        banner.textContent = t.status_label || 'Bilinmiyor';
 
         const dist = Number(t.distance_cm || 0);
         document.getElementById('distVal').textContent = dist.toFixed(1) + ' cm';
@@ -504,7 +520,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
         const body = document.getElementById('histBody');
         if (!data.history || data.history.length === 0) {
-          body.innerHTML = '<tr><td colspan="5" class="empty">Bu filtrede kayit yok.</td></tr>';
+          body.innerHTML = '<tr><td colspan="5" class="empty">Bu filtrede kayıt yok.</td></tr>';
         } else {
           body.innerHTML = data.history.map(item => `
             <tr>
