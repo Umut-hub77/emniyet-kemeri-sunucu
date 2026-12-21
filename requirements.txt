@@ -1,0 +1,1 @@
+# Harici pip paketi gerekmez - Python standart kutuphanesi kullanilir.

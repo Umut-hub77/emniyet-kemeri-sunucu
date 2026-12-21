@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: emniyet-kemeri-panel
+    runtime: python
+    buildCommand: "pip install -r requirements.txt"
+    startCommand: python server.py
+    healthCheckPath: /health
+    envVars:
+      - key: API_KEY
+        value: ESP32S3-SECRET-KEY-2026
+      - key: STALE_SEC
+        value: "18"
