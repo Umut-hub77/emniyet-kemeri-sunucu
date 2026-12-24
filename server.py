@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ESP32-S3 Akilli Emniyet Kemeri - Uzak Sunucu ve Canli Izleme Paneli
-Harici pip paketi gerektirmez (saf Python standart kutuphanesi: http.server + sqlite3).
-Render, Railway, Fly.io veya herhangi bir VPS uzerinde dogrudan calisir.
+ESP32-S3 Akilli Emniyet Kemeri - MQTT Aboneli Uzak Sunucu ve Canli Izleme Paneli
+Gereksinim: paho-mqtt==2.1.0 (requirements.txt)
 
-Ortam Degiskenleri (Opsiyonel):
-  PORT        : Dinlenecek port (bulut platformlari otomatik atar, varsayilan: 5000)
-  API_KEY     : ESP32'nin X-API-Key basliginda gonderecegi anahtar
-  DB_PATH     : SQLite veritabani dosya yolu (varsayilan: telemetry.db)
-  STALE_SEC   : Cihaz kac saniye veri gondermezse CEVRIMDISI gorunsun (varsayilan: 18)
+Mimari:
+  ESP32-S3 --(MQTT Publish: umut77/emniyet_kemeri/telemetri)--> broker.emqx.io:1883
+  Render server.py --(MQTT Subscribe)--> SQLite DB --> Web Izleme Paneli (/)
 
-Endpoint'ler:
-  GET  /              : Canli Izleme Paneli (mobil uyumlu sade acik tema)
-  GET  /health        : Bulut platformu saglik kontrolu (HTTP 200)
-  GET  /api/latest    : Panelin kullandigi son durum, gecmis ve grafik verisi
-  GET  /api/export    : Olay gecmisini JSON olarak indir
-  POST /api/telemetry : ESP32-S3'ten gelen telemetri verisini alir ve kaydeder
-  POST /api/clear     : Olay gecmisini temizler (X-API-Key gerekir)
+Ortam Degiskenleri:
+  PORT              : HTTP portu (Render otomatik atar, varsayilan: 5000)
+  MQTT_BROKER       : MQTT broker adresi (varsayilan: broker.emqx.io)
+  MQTT_PORT         : MQTT TCP portu (varsayilan: 1883)
+  MQTT_TOPIC        : Telemetri topic'i (varsayilan: umut77/emniyet_kemeri/telemetri)
+  MQTT_STATUS_TOPIC : LWT durum topic'i (varsayilan: umut77/emniyet_kemeri/durum)
+  API_KEY           : Opsiyonel HTTP yedek/temizleme anahtari
+  DB_PATH           : SQLite veritabani yolu (varsayilan: telemetry.db)
+  STALE_SEC         : Kac saniye veri gelmezse Cevrimdisi gorunsun (varsayilan: 18)
 """
 
 import json
@@ -25,28 +24,39 @@ import os
 import sqlite3
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import paho.mqtt.client as mqtt
 
 PORT = int(os.environ.get("PORT", "5000"))
 API_KEY = os.environ.get("API_KEY", "ESP32S3-SECRET-KEY-2026")
 DB_PATH = os.environ.get("DB_PATH", "telemetry.db")
 STALE_SEC = int(os.environ.get("STALE_SEC", "18"))
+
+MQTT_BROKER = os.environ.get("MQTT_BROKER", "broker.emqx.io")
+MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
+MQTT_TOPIC = os.environ.get("MQTT_TOPIC", "umut77/emniyet_kemeri/telemetri")
+MQTT_STATUS_TOPIC = os.environ.get("MQTT_STATUS_TOPIC", "umut77/emniyet_kemeri/durum")
+
 MAX_CHART_POINTS = 60
 MAX_HISTORY_ROWS = 500
 
 db_lock = threading.Lock()
 last_seen_epoch = 0.0
+mqtt_connected = False
+device_lwt_status = "unknown"
 
 DEFAULT_LATEST = {
     "device_id": "Bekleniyor...",
     "vehicle_plate": "-",
     "status_code": "UNKNOWN",
-    "status_label": "ESP32-S3 Bağlantısı Bekleniyor",
+    "status_label": "ESP32-S3 MQTT Bağlantısı Bekleniyor",
     "is_cheat": False,
     "is_fastened": False,
     "distance_cm": 0.0,
-    "thresholds": {"cheat_max_cm": 10.0, "normal_max_cm": 35.0},
+    "thresholds": {"cheat_max_cm": 10.0, "normal_max_cm": 45.0},
     "cheat_alert_count": 0,
     "unfastened_alert_count": 0,
     "trigger": "-",
@@ -62,6 +72,7 @@ recent_points = []
 
 
 def init_db():
+    global last_seen_epoch
     with db_lock:
         conn = sqlite3.connect(DB_PATH)
         conn.execute(
@@ -95,7 +106,6 @@ def init_db():
                 loaded["updated_at"] = row[1]
                 loaded["received_epoch"] = row[2]
                 latest_telemetry.update(loaded)
-                global last_seen_epoch
                 last_seen_epoch = float(row[2])
             except Exception:
                 pass
@@ -154,6 +164,38 @@ def save_event(data, received_at_str, epoch_ts):
         conn.close()
 
 
+def ingest_telemetry(data, source="MQTT"):
+    global last_seen_epoch
+    now_utc = datetime.now(timezone.utc)
+    ts_str = datetime.fromtimestamp(now_utc.timestamp() + 3 * 3600, tz=timezone.utc).strftime(
+        "%d.%m %H:%M:%S"
+    )
+    epoch_ts = now_utc.timestamp()
+
+    data["updated_at"] = ts_str
+    data["received_epoch"] = epoch_ts
+    data["transport"] = source
+    latest_telemetry.update(data)
+    last_seen_epoch = epoch_ts
+
+    recent_points.append(
+        {
+            "t": ts_str[-8:],
+            "d": float(data.get("distance_cm", 0.0)),
+            "s": str(data.get("status_code", "UNKNOWN")),
+        }
+    )
+    if len(recent_points) > MAX_CHART_POINTS:
+        del recent_points[:-MAX_CHART_POINTS]
+
+    save_event(data, ts_str, epoch_ts)
+    print(
+        f"[{ts_str}] [{source}] {data.get('vehicle_plate','-')} | "
+        f"{data.get('status_code')} | {data.get('distance_cm')} cm | {data.get('trigger')}"
+    )
+    return ts_str
+
+
 def fetch_history(filter_mode="events", limit=30):
     with db_lock:
         conn = sqlite3.connect(DB_PATH)
@@ -196,12 +238,61 @@ def fetch_history(filter_mode="events", limit=30):
     ]
 
 
+# ======================= MQTT ABONE ISTEMCISI =======================
+
+def on_mqtt_connect(client, userdata, flags, reason_code, properties):
+    global mqtt_connected
+    if reason_code == 0:
+        mqtt_connected = True
+        client.subscribe([(MQTT_TOPIC, 0), (MQTT_STATUS_TOPIC, 0)])
+        print(f"[MQTT] Broker'a baglandi ({MQTT_BROKER}:{MQTT_PORT}) | Topic: {MQTT_TOPIC}")
+    else:
+        mqtt_connected = False
+        print(f"[MQTT] Baglanti hatasi, kod: {reason_code}")
+
+
+def on_mqtt_disconnect(client, userdata, disconnect_flags, reason_code, properties):
+    global mqtt_connected
+    mqtt_connected = False
+    print(f"[MQTT] Baglanti koptu (kod: {reason_code}), yeniden baglanilacak...")
+
+
+def on_mqtt_message(client, userdata, msg):
+    global device_lwt_status
+    try:
+        payload_str = msg.payload.decode("utf-8", errors="replace").strip()
+        if msg.topic == MQTT_STATUS_TOPIC:
+            device_lwt_status = payload_str.lower()
+            print(f"[MQTT LWT] Cihaz durumu: {device_lwt_status}")
+            return
+        if msg.topic == MQTT_TOPIC:
+            data = json.loads(payload_str)
+            ingest_telemetry(data, source="MQTT")
+    except Exception as exc:
+        print(f"[MQTT HATA] Mesaj islenemedi: {exc}")
+
+
+def start_mqtt_client():
+    cid = f"render-seatbelt-sub-{uuid.uuid4().hex[:8]}"
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cid)
+    client.on_connect = on_mqtt_connect
+    client.on_disconnect = on_mqtt_disconnect
+    client.on_message = on_mqtt_message
+    client.reconnect_delay_set(min_delay=2, max_delay=30)
+    try:
+        client.connect_async(MQTT_BROKER, MQTT_PORT, keepalive=60)
+        client.loop_start()
+    except Exception as exc:
+        print(f"[MQTT BASLATMA HATASI] {exc}")
+    return client
+
+
 DASHBOARD_HTML = """<!DOCTYPE html>
 <html lang="tr">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Akıllı Emniyet Kemeri — İzleme Paneli</title>
+  <title>Akıllı Emniyet Kemeri — MQTT İzleme Paneli</title>
   <style>
     :root {
       --bg: #f6f7f9;
@@ -306,9 +397,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       display: flex;
       background: #e5e7eb;
     }
-    .zone-cheat { width: 20%; background: var(--red-bar); }
-    .zone-normal { width: 50%; background: var(--green-bar); }
-    .zone-open { width: 30%; background: var(--amber-bar); }
+    .zone-cheat { width: 16.7%; background: var(--red-bar); }
+    .zone-normal { width: 58.3%; background: var(--green-bar); }
+    .zone-open { width: 25%; background: var(--amber-bar); }
     .marker {
       position: absolute;
       top: -3px;
@@ -380,15 +471,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <header>
       <div>
         <h1>Akıllı Emniyet Kemeri Paneli</h1>
-        <div class="sub">ESP32-S3 Uzak Sunucu Telemetri &amp; Hile Algılama</div>
+        <div class="sub">ESP32-S3 MQTT Telemetri &amp; Hile Algılama &bull; <span id="mqttInfo">MQTT: broker.emqx.io</span></div>
       </div>
-      <div style="display:flex;align-items:center;gap:10px;">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <span id="connPill" class="pill offline"><span class="dot"></span><span id="connText">Çevrimdışı</span></span>
         <span id="lastTime" style="color:var(--muted);font-size:0.8rem;">Son: -</span>
       </div>
     </header>
 
-    <div id="banner" class="banner UNKNOWN">ESP32-S3 bağlantısı bekleniyor...</div>
+    <div id="banner" class="banner UNKNOWN">ESP32-S3 MQTT bağlantısı bekleniyor...</div>
 
     <div class="grid">
       <div class="card">
@@ -402,7 +493,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             <div id="distMarker" class="marker" style="left:0%;"></div>
           </div>
           <div class="bar-labels">
-            <span>0</span><span>Hile (&lt;<span id="thCheat">10</span>)</span><span>Normal</span><span>&gt;<span id="thNorm">35</span> cm</span>
+            <span>0</span><span>Hile (&lt;<span id="thCheat">10</span>)</span><span>Normal</span><span>&gt;<span id="thNorm">45</span> cm</span>
           </div>
         </div>
       </div>
@@ -423,7 +514,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="card chart-card">
       <div class="toolbar" style="margin-bottom:8px;">
         <div class="label" style="margin:0;">Son Ölçümler (Mesafe Grafiği — cm)</div>
-        <div style="font-size:0.74rem;color:var(--muted);">Kırmızı çizgi: Hile eşiği &bull; Yeşil çizgi: Normal üst sınır</div>
+        <div style="font-size:0.74rem;color:var(--muted);">Kırmızı çizgi: Hile eşiği &bull; Yeşil çizgi: Normal üst sınır (45 cm)</div>
       </div>
       <svg id="distChart" class="chart" viewBox="0 0 600 145" preserveAspectRatio="none"></svg>
     </div>
@@ -446,7 +537,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
     </div>
 
-    <footer>1.5 saniyede bir otomatik yenilenir &bull; ESP32-S3 Uzak İzleme Paneli</footer>
+    <footer>1.5 saniyede bir otomatik yenilenir &bull; ESP32-S3 MQTT Uzak İzleme Paneli</footer>
   </div>
 
   <script>
@@ -461,7 +552,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     function drawChart(points, cheatMax, normMax) {
       const svg = document.getElementById('distChart');
-      const W = 600, H = 145, pad = 12, maxY = Math.max(50, normMax + 15);
+      const W = 600, H = 145, pad = 12, maxY = Math.max(60, normMax + 15);
       const yPos = v => H - pad - (Math.min(maxY, Math.max(0, v)) / maxY) * (H - pad * 2);
 
       let html = '';
@@ -469,7 +560,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       html += `<line x1="0" y1="${yPos(normMax)}" x2="${W}" y2="${yPos(normMax)}" stroke="#86efac" stroke-dasharray="4 4" stroke-width="1.2"/>`;
 
       if (!points || points.length === 0) {
-        html += `<text x="${W/2}" y="${H/2}" fill="#9ca3af" font-size="13" text-anchor="middle">Veri bekleniyor...</text>`;
+        html += `<text x="${W/2}" y="${H/2}" fill="#9ca3af" font-size="13" text-anchor="middle">MQTT verisi bekleniyor...</text>`;
         svg.innerHTML = html;
         return;
       }
@@ -490,7 +581,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         const res = await fetch('/api/latest?filter=' + currentFilter, { cache: 'no-store' });
         const data = await res.json();
         const t = data.latest;
-        const th = t.thresholds || { cheat_max_cm: 10, normal_max_cm: 35 };
+        const th = t.thresholds || { cheat_max_cm: 10, normal_max_cm: 45 };
+        const cheatMax = Number(th.cheat_max_cm || 10);
+        const normMax = 45;
+
+        if (data.mqtt) {
+          document.getElementById('mqttInfo').textContent =
+            'MQTT: ' + data.mqtt.broker + ' (' + (data.mqtt.connected ? 'bağlı' : 'bağlanıyor') + ')';
+        }
 
         const pill = document.getElementById('connPill');
         pill.className = 'pill ' + (data.online ? 'online' : 'offline');
@@ -503,10 +601,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
         const dist = Number(t.distance_cm || 0);
         document.getElementById('distVal').textContent = dist.toFixed(1) + ' cm';
-        document.getElementById('thCheat').textContent = th.cheat_max_cm;
-        document.getElementById('thNorm').textContent = th.normal_max_cm;
+        document.getElementById('thCheat').textContent = cheatMax;
+        document.getElementById('thNorm').textContent = normMax;
 
-        const pct = Math.max(0, Math.min(100, (dist / 50) * 100));
+        const pct = Math.max(0, Math.min(100, (dist / 60) * 100));
         document.getElementById('distMarker').style.left = pct.toFixed(1) + '%';
 
         document.getElementById('cheatCnt').textContent = t.cheat_alert_count || 0;
@@ -516,7 +614,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         document.getElementById('rssiVal').textContent = t.rssi_dbm ?? '-';
         document.getElementById('upVal').textContent = t.uptime_sec ?? 0;
 
-        drawChart(data.points || [], Number(th.cheat_max_cm), Number(th.normal_max_cm));
+        drawChart(data.points || [], cheatMax, normMax);
 
         const body = document.getElementById('histBody');
         if (!data.history || data.history.length === 0) {
@@ -580,18 +678,34 @@ class TelemetryHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif path_only == "/health":
-            self._send_json(200, {"status": "ok", "uptime_epoch": time.time()})
+            self._send_json(
+                200,
+                {
+                    "status": "ok",
+                    "mqtt_connected": mqtt_connected,
+                    "mqtt_broker": MQTT_BROKER,
+                    "mqtt_topic": MQTT_TOPIC,
+                },
+            )
         elif path_only == "/api/latest":
             filter_mode = "events"
             for part in query.split("&"):
                 if part.startswith("filter="):
                     filter_mode = part.split("=", 1)[1]
-            is_online = (last_seen_epoch > 0) and ((time.time() - last_seen_epoch) <= STALE_SEC)
+            is_fresh = (last_seen_epoch > 0) and ((time.time() - last_seen_epoch) <= STALE_SEC)
+            is_online = is_fresh and (device_lwt_status != "offline")
             self._send_json(
                 200,
                 {
                     "online": is_online,
                     "stale_after_sec": STALE_SEC,
+                    "mqtt": {
+                        "broker": MQTT_BROKER,
+                        "port": MQTT_PORT,
+                        "topic": MQTT_TOPIC,
+                        "connected": mqtt_connected,
+                        "lwt": device_lwt_status,
+                    },
                     "latest": latest_telemetry,
                     "points": recent_points[-MAX_CHART_POINTS:],
                     "history": fetch_history(filter_mode, limit=30),
@@ -614,32 +728,7 @@ class TelemetryHandler(BaseHTTPRequestHandler):
             raw_body = self.rfile.read(length).decode("utf-8", errors="replace")
             try:
                 data = json.loads(raw_body)
-                now_utc = datetime.now(timezone.utc)
-                ts_str = datetime.fromtimestamp(now_utc.timestamp() + 3 * 3600, tz=timezone.utc).strftime(
-                    "%d.%m %H:%M:%S"
-                )
-                epoch_ts = now_utc.timestamp()
-
-                data["updated_at"] = ts_str
-                data["received_epoch"] = epoch_ts
-                latest_telemetry.update(data)
-                last_seen_epoch = epoch_ts
-
-                recent_points.append(
-                    {
-                        "t": ts_str[-8:],
-                        "d": float(data.get("distance_cm", 0.0)),
-                        "s": str(data.get("status_code", "UNKNOWN")),
-                    }
-                )
-                if len(recent_points) > MAX_CHART_POINTS:
-                    del recent_points[:-MAX_CHART_POINTS]
-
-                save_event(data, ts_str, epoch_ts)
-                print(
-                    f"[{ts_str}] {data.get('vehicle_plate','-')} | "
-                    f"{data.get('status_code')} | {data.get('distance_cm')} cm | {data.get('trigger')}"
-                )
+                ts_str = ingest_telemetry(data, source="HTTP")
                 self._send_json(200, {"status": "ok", "received": True, "server_time": ts_str})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
@@ -664,14 +753,14 @@ class TelemetryHandler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     init_db()
-    print("=" * 64)
-    print(" ESP32-S3 EMNIYET KEMERI UZAK SUNUCUSU CALISIYOR")
-    print("=" * 64)
-    print(f" -> Port       : {PORT}")
-    print(f" -> Panel      : http://0.0.0.0:{PORT}/")
-    print(f" -> Telemetry  : POST /api/telemetry  (Header: X-API-Key)")
-    print(f" -> Health     : GET  /health")
-    print(f" -> DB Dosyasi : {DB_PATH}")
-    print("=" * 64)
+    mqtt_client = start_mqtt_client()
+    print("=" * 66)
+    print(" ESP32-S3 EMNIYET KEMERI MQTT UZAK SUNUCUSU CALISIYOR")
+    print("=" * 66)
+    print(f" -> HTTP Panel : http://0.0.0.0:{PORT}/")
+    print(f" -> MQTT       : {MQTT_BROKER}:{MQTT_PORT}")
+    print(f" -> Topic      : {MQTT_TOPIC}")
+    print(f" -> LWT Topic  : {MQTT_STATUS_TOPIC}")
+    print("=" * 66)
     server = ThreadingHTTPServer(("0.0.0.0", PORT), TelemetryHandler)
     server.serve_forever()
