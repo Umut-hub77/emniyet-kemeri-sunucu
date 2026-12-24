@@ -10,3 +10,11 @@ services:
         value: ESP32S3-SECRET-KEY-2026
       - key: STALE_SEC
         value: "18"
+      - key: MQTT_BROKER
+        value: broker.emqx.io
+      - key: MQTT_PORT
+        value: "1883"
+      - key: MQTT_TOPIC
+        value: umut77/emniyet_kemeri/telemetri
+      - key: MQTT_STATUS_TOPIC
+        value: umut77/emniyet_kemeri/durum
